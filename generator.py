@@ -1,111 +1,183 @@
 """
-Dead Neurons — Post Generator
-Uses Claude to analyze extracted content and generate a full LinkedIn draft.
+Dead Neurons — AI Post Generator
+Uses Anthropic Claude or Google Gemini to generate LinkedIn post drafts.
 """
 
 import os
 import json
 import anthropic
+from google import genai # Updated import
+from google.genai import types # New import for types
+import re
 
-SYSTEM_PROMPT = """You are the content brain for "Dead Neurons" — a LinkedIn page for ML engineers and AI researchers.
-Dead Neurons is playful, technically sharp, and never corporate. It explains AI research fast, with dark ML humor.
+# Define the system prompt for both LLMs for consistency
+SYSTEM_PROMPT = "You are a senior AI/ML content strategist for 'Dead Neurons', a LinkedIn page that shares insights and news for ML engineers and AI researchers."
 
-BRAND RULES:
-- Voice: smart friend who reads every arxiv paper so you don't have to
-- Never use: "excited to share", "game-changing", "leverage", exclamation marks
-- Always: one line that only lands if you know ML, one moment of humor/self-awareness
-- Post structure: punchy hook → 3 sharp insights → pointed question or hot take
-- Target 200–300 words. Use line breaks aggressively — max 2 lines per paragraph.
-- NEVER put URLs in the post body (LinkedIn algorithm penalizes it)
-- Hashtags: max 4, always start with #DeadNeurons
+# --- Helper function to prepare content for LLM ---
+def _prepare_content_for_llm(extracted_content: dict) -> tuple[str, str]:
+    """Prepares content text and type string for LLM prompt."""
+    content_type = extracted_content.get("type", "unknown")
+    content_text = ""
+    if content_type == "youtube":
+        content_text = (
+            f"Title: {extracted_content.get('title', '')}\n"
+            f"Channel: {extracted_content.get('channel', '')}\n"
+            f"Description: {extracted_content.get('description', '')}\n"
+            f"Transcript: {extracted_content.get('transcript', '')}"
+        )
+    elif content_type == "article":
+        content_text = (
+            f"Title: {extracted_content.get('title', '')}\n"
+            f"Authors: {', '.join(extracted_content.get('authors', []))}\n"
+            f"Text: {extracted_content.get('text', '')}"
+        )
+    elif content_type == "twitter":
+        content_text = f"Tweet: {extracted_content.get('text', '')}"
+    else:
+        content_text = json.dumps(extracted_content) # Fallback for other types
+    return content_type, content_text
 
-FORMAT SELECTION:
-- Breaking AI news → Format A (Fast Take): reframe headline, 3 bullet insights, hot take
-- Paper / technical concept → Format B (Visual Breakdown): carousel outline + key findings  
-- Humor / cultural ML moment → Format C (Meme Drop): short caption, meme description
-- Opinion / prediction → Format D (Hot Take): state the take boldly, 3 reasons
-
-OUTPUT — return ONLY valid JSON with these exact keys:
-{
-  "format": "A|B|C|D",
-  "hook": "the first line (8 words max, must force 'See More')",
-  "post_body": "full post text including hook, no hashtags, no URL",
-  "hashtags": ["#DeadNeurons", "#Tag2", "#Tag3", "#Tag4"],
-  "first_comment": "Source: [URL placeholder] — add your actual URL here",
-  "visual_brief": {
-    "type": "meme|infographic|chart|screenshot",
-    "description": "exactly what to create/find for the visual",
-    "image_gen_prompt": "prompt for DALL-E/Midjourney if generating",
-    "style_notes": "Dead Neurons aesthetic notes for this specific visual"
-  },
-  "meta": {
-    "topic": "the core topic in 3-5 words",
-    "angle": "the editorial angle taken",
-    "audience_hook": "why an ML engineer will stop scrolling"
-  }
-}"""
-
-
-def generate_post(extracted: dict, anthropic_api_key: str = None) -> dict:
-    api_key = anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
+# --- Anthropic Generation Function ---
+def _generate_post_anthropic(extracted_content: dict, url: str) -> dict:
+    """Generates a LinkedIn post draft using Anthropic Claude."""
+    client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+    if not client.api_key:
         raise ValueError("Set ANTHROPIC_API_KEY environment variable")
 
-    client = anthropic.Anthropic(api_key=api_key)
+    content_type, content_text = _prepare_content_for_llm(extracted_content)
 
-    # Build context from extracted content
-    content_parts = []
-    if extracted.get("title"):
-        content_parts.append(f"Title: {extracted['title']}")
-    if extracted.get("channel"):
-        content_parts.append(f"Channel: {extracted['channel']}")
-    if extracted.get("authors"):
-        content_parts.append(f"Authors: {', '.join(extracted['authors'])}")
-    if extracted.get("description"):
-        content_parts.append(f"Description: {extracted['description']}")
+    prompt = f"""{SYSTEM_PROMPT} Your goal is to generate engaging LinkedIn posts from provided content.
 
-    text_key = "transcript" if extracted.get("type") == "youtube" else "text"
-    if extracted.get(text_key):
-        content_parts.append(f"Content:\n{extracted[text_key]}")
+Here's the content extracted from a {content_type} at {url}:
+<content>
+{content_text}
+</content>
 
-    content_parts.append(f"\nSource URL: {extracted.get('url', '')}")
-    content_parts.append(f"Source type: {extracted.get('type', 'article')}")
+Based on this content, generate a LinkedIn post draft. The post should be insightful, concise, and encourage discussion among ML engineers and AI researchers.
 
-    user_message = "\n\n".join(content_parts)
-    user_message += "\n\nGenerate a Dead Neurons LinkedIn post from this content."
+Your output MUST be a JSON object with the following keys:
+- `post_body`: The main text of the LinkedIn post (max 1300 characters).
+- `hashtags`: A list of 3-5 relevant hashtags (e.g., #MachineLearning, #AIResearch, #DeepLearning, #TechNews).
+- `visual_brief`: A brief description (1-2 sentences) of an ideal visual (image or short video) to accompany the post.
+- `first_comment`: A short, engaging first comment for the post, which MUST include the original source URL.
+
+Example output format:
+```json
+{{
+  "post_body": "This is an insightful post about...",
+  "hashtags": ["#AI", "#ML"],
+  "visual_brief": "An abstract image representing data flow.",
+  "first_comment": "Dive deeper into the source: {url}"
+}}
+```
+Ensure the `post_body` is compelling and the `first_comment` always includes the full source URL.
+"""
 
     response = client.messages.create(
-        model="claude-sonnet-4-20250514",
-        max_tokens=1500,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_message}]
+        model="claude-3-opus-20240229", # You can change this to other Claude models
+        max_tokens=2000,
+        temperature=0.7,
+        system=SYSTEM_PROMPT, # Using the defined SYSTEM_PROMPT
+        messages=[
+            {"role": "user", "content": prompt}
+        ]
     )
 
-    raw = response.content[0].text.strip()
-
-    # Strip markdown fences if present
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1]
-        raw = raw.rsplit("```", 1)[0]
-
     try:
+        # Claude often wraps JSON in ```json ... ```
+        json_match = re.search(r"```json\n(.*?)```", response.content[0].text, re.DOTALL)
+        if json_match:
+            draft = json.loads(json_match.group(1))
+        else:
+            # Fallback if not wrapped, try to parse directly
+            draft = json.loads(response.content[0].text)
+        return draft
+    except json.JSONDecodeError as e:
+        print(f"Error decoding JSON from Anthropic response: {e}")
+        print(f"Raw response: {response.content[0].text}")
+        raise
+
+# --- Gemini Generation Function ---
+def _generate_post_gemini(extracted_content: dict, url: str) -> dict:
+    """Generates a LinkedIn post draft using Google Gemini."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        # Return an error dictionary to be handled by the dispatcher
+        return {"error": "Set GEMINI_API_KEY environment variable"}
+
+    # 1. Initialize the client using the new pattern
+    client = genai.Client(api_key=api_key)
+
+    content_type, content_text = _prepare_content_for_llm(extracted_content)
+
+    # Construct the user message using the prepared content
+    user_message = f"""Here's the content extracted from a {content_type} at {url}:
+<content>
+{content_text}
+</content>
+
+Based on this content, generate a LinkedIn post draft. The post should be insightful, concise, and encourage discussion among ML engineers and AI researchers.
+
+Your output MUST be a JSON object with the following keys:
+- `post_body`: The main text of the LinkedIn post (max 1300 characters).
+- `hashtags`: A list of 3-5 relevant hashtags (e.g., #MachineLearning, #AIResearch, #DeepLearning, #TechNews).
+- `visual_brief`: A brief description (1-2 sentences) of an ideal visual (image or short video) to accompany the post.
+- `first_comment`: A short, engaging first comment for the post, which MUST include the original source URL.
+
+Example output format:
+```json
+{{
+  "post_body": "This is an insightful post about...",
+  "hashtags": ["#AI", "#ML"],
+  "visual_brief": "An abstract image representing data flow.",
+  "first_comment": "Dive deeper into the source: {url}"
+}}
+```
+Ensure the `post_body` is compelling and the `first_comment` always includes the full source URL.
+"""
+
+    # 3. Call the API using the new structured JSON config
+    try:
+        response = client.models.generate_content(
+            model='gemini-2.5-flash', # Using the suggested model
+            contents=user_message,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT, # Using the defined SYSTEM_PROMPT
+                response_mime_type="application/json", # Forces valid JSON output
+                temperature=0.7,
+            ),
+        )
+        
+        raw = response.text.strip()
         return json.loads(raw)
+        
     except json.JSONDecodeError:
-        return {"error": "Claude returned invalid JSON", "raw": raw}
+        return {"error": "Gemini returned invalid JSON", "raw": raw}
+    except Exception as e:
+        return {"error": f"API Error: {str(e)}"}
 
+# --- Main generate_post function (dispatcher) ---
+def generate_post(extracted_content: dict, url: str, model_provider: str = "anthropic") -> dict:
+    """
+    Generates a LinkedIn post draft using the specified LLM provider.
 
-if __name__ == "__main__":
-    import sys
-    from extractor import extract
+    Args:
+        extracted_content: Dictionary containing extracted content from the source.
+        url: The original URL of the content.
+        model_provider: The LLM provider to use ('anthropic' or 'gemini').
 
-    url = sys.argv[1] if len(sys.argv) > 1 else input("URL: ").strip()
-    print(f"\nExtracting from: {url}")
-    extracted = extract(url)
-
-    if "error" in extracted:
-        print(f"Extraction error: {extracted['error']}")
-        sys.exit(1)
-
-    print("Generating post with Claude...")
-    post = generate_post(extracted)
-    print(json.dumps(post, indent=2))
+    Returns:
+        A dictionary containing the generated post_body, hashtags, visual_brief, and first_comment,
+        or an error dictionary if generation fails.
+    """
+    if model_provider.lower() == "anthropic":
+        return _generate_post_anthropic(extracted_content, url)
+    elif model_provider.lower() == "gemini":
+        # Call the new Gemini function
+        result = _generate_post_gemini(extracted_content, url)
+        if "error" in result:
+            # Re-raise as ValueError to be caught by pipeline.py's try-except
+            raise ValueError(result["error"])
+        return result
+    else:
+        raise ValueError(f"Unsupported LLM model provider: {model_provider}. Choose 'anthropic' or 'gemini'.")
