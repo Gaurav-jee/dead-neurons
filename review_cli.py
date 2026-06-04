@@ -55,29 +55,36 @@ def show_post(post: dict):
     print()
 
 
-def show_visual_brief(vb: dict):
+def show_visual_brief(vb):
     divider()
     print(f"\n{PURPLE}{BOLD}  Visual Brief{RESET}")
-    print(f"{GRAY}  Type    {RESET}{WHITE}{vb.get('type', '—')}{RESET}")
-    print()
-    desc = vb.get("description", "")
-    for line in desc.splitlines():
-        print(f"  {WHITE}{line}{RESET}")
-    if vb.get("image_gen_prompt"):
+    
+    # Handle string format (from Gemini)
+    if isinstance(vb, str):
+        for line in vb.splitlines():
+            print(f"  {WHITE}{line}{RESET}")
+    # Handle dict format (legacy/structured)
+    elif isinstance(vb, dict):
+        print(f"{GRAY}  Type    {RESET}{WHITE}{vb.get('type', '—')}{RESET}")
         print()
-        print(f"{GRAY}  Image gen prompt:{RESET}")
-        prompt = vb["image_gen_prompt"]
-        # Wrap at ~56 chars
-        words = prompt.split()
-        line_buf, lines = [], []
-        for w in words:
-            line_buf.append(w)
-            if len(" ".join(line_buf)) > 56:
-                lines.append(" ".join(line_buf[:-1]))
-                line_buf = [w]
-        lines.append(" ".join(line_buf))
-        for l in lines:
-            print(f"  {DIM}{l}{RESET}")
+        desc = vb.get("description", "")
+        for line in desc.splitlines():
+            print(f"  {WHITE}{line}{RESET}")
+        if vb.get("image_gen_prompt"):
+            print()
+            print(f"{GRAY}  Image gen prompt:{RESET}")
+            prompt = vb["image_gen_prompt"]
+            # Wrap at ~56 chars
+            words = prompt.split()
+            line_buf, lines = [], []
+            for w in words:
+                line_buf.append(w)
+                if len(" ".join(line_buf)) > 56:
+                    lines.append(" ".join(line_buf[:-1]))
+                    line_buf = [w]
+            lines.append(" ".join(line_buf))
+            for l in lines:
+                print(f"  {DIM}{l}{RESET}")
     print()
 
 
@@ -88,43 +95,46 @@ def show_first_comment(comment: str):
     print()
 
 
-def review(post: dict, dry_run: bool = False) -> str:
+def review(post: dict, dry_run: bool = False) -> dict | None:
     """
-    Show the draft and return one of: 'publish', 'edit', 'reject'
+    Show the draft and allow the user to approve, edit, or reject.
+    Returns the post dict if approved, or None if rejected.
+    In dry-run mode, returns the post dict immediately.
     """
-    header()
-    show_meta(post.get("meta", {}))
-    show_post(post)
-
-    vb = post.get("visual_brief", {})
-    if vb:
-        show_visual_brief(vb)
-
-    fc = post.get("first_comment", "")
-    if fc:
-        show_first_comment(fc)
-
-    divider("═", color=PURPLE)
-    print()
-
-    if dry_run:
-        print(f"  {DIM}[Dry run mode — not publishing]{RESET}\n")
-        return "dry_run"
-
-    print(f"  {WHITE}What would you like to do?{RESET}")
-    print(f"  {TEAL}[p]{RESET} Publish now")
-    print(f"  {AMBER}[e]{RESET} Edit post body")
-    print(f"  {GRAY}[r]{RESET} Reject / discard")
-    print()
-
     while True:
+        header()
+        show_meta(post.get("meta", {}))
+        show_post(post)
+
+        vb = post.get("visual_brief", {})
+        if vb:
+            show_visual_brief(vb)
+
+        fc = post.get("first_comment", "")
+        if fc:
+            show_first_comment(fc)
+
+        divider("═", color=PURPLE)
+        print()
+
+        if dry_run:
+            print(f"  {DIM}[Dry run mode — not publishing]{RESET}\n")
+            return post
+
+        print(f"  {WHITE}What would you like to do?{RESET}")
+        print(f"  {TEAL}[p]{RESET} Publish now")
+        print(f"  {AMBER}[e]{RESET} Edit post body")
+        print(f"  {GRAY}[r]{RESET} Reject / discard")
+        print()
+
         choice = input(f"  {PURPLE}>{RESET} ").strip().lower()
         if choice in ("p", "publish"):
-            return "publish"
+            return post
         elif choice in ("e", "edit"):
-            return "edit"
+            post = edit_post(post)
+            # Loop back to show the updated post
         elif choice in ("r", "reject"):
-            return "reject"
+            return None
         else:
             print(f"  {GRAY}Enter p, e, or r{RESET}")
 

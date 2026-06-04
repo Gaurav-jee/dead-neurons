@@ -44,7 +44,11 @@ def run(url: str, dry_run: bool = False, llm_provider: str = "anthropic"):
         return
 
     # 3. Review and edit
-    approved_post = review(post)
+    approved_post = review(post, dry_run=dry_run)
+
+    if not approved_post:
+        print("Post rejected or empty after review. Exiting.")
+        return
 
     # Save draft to output folder
     output_dir = "output"
@@ -53,10 +57,6 @@ def run(url: str, dry_run: bool = False, llm_provider: str = "anthropic"):
     with open(os.path.join(output_dir, filename), "w", encoding="utf-8") as f:
         json.dump(approved_post, f, ensure_ascii=False, indent=2)
     print(f"Draft saved to {os.path.join(output_dir, filename)}")
-
-    if not approved_post:
-        print("Post rejected or empty after review. Exiting.")
-        return
 
     # 4. Publish
     if dry_run:
